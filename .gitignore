@@ -8,6 +8,9 @@ venv/
 .env
 .env.*
 
+# Database
+*.db
+
 # Node
 node_modules/
 dist/
@@ -27,6 +30,14 @@ Thumbs.db
 uploads/
 temp/
 output/
+bidder_documents/
+
+# Presentation files
+*.pptx
+*.ppt
+
+# Freebuff internal
+.freebuff/
 
 # Secrets
 *.pem
