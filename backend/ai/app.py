@@ -383,6 +383,40 @@ async def get_tender(tender_id: int, request: Request):
 
 
 # ============================================================
+# TENDER DOCUMENT VIEW API
+# ============================================================
+
+@app.get("/api/tenders/{tender_id}/document")
+async def view_tender_document(tender_id: int, request: Request):
+    """Allow bidders to view the tender document text."""
+    user = require_auth(request)
+
+    conn = get_db()
+    try:
+        tender = conn.execute(
+            "SELECT id FROM tenders WHERE id = ?", (tender_id,)
+        ).fetchone()
+        if not tender:
+            raise HTTPException(404, "Tender not found")
+
+        doc = conn.execute(
+            "SELECT filename, extracted_text FROM tender_documents WHERE tender_id = ?",
+            (tender_id,),
+        ).fetchone()
+
+        if not doc:
+            raise HTTPException(404, "No document uploaded for this tender")
+
+        return {
+            "tender_id": tender_id,
+            "filename": doc["filename"],
+            "content": doc["extracted_text"],
+        }
+    finally:
+        conn.close()
+
+
+# ============================================================
 # BID API (Bidder submits, Officer views)
 # ============================================================
 
