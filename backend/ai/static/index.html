@@ -182,6 +182,12 @@
         .filter-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px}
         .results-count{font-size:13px;color:var(--dim)}
 
+        
+        /* PASSWORD TOGGLE */
+        .pw-wrap{position:relative}
+        .pw-wrap input{padding-right:40px}
+        .pw-toggle{position:absolute;right:10px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--dim);cursor:pointer;font-size:16px;padding:4px;line-height:1}
+        .pw-toggle:hover{color:var(--text)}
         ::-webkit-scrollbar{width:7px}::-webkit-scrollbar-track{background:var(--bg)}::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
     
     .modal-overlay {
@@ -339,7 +345,7 @@ function renderAuth(root, mode = 'login') {
     if (isLogin) {
         form.innerHTML = `
             <div class="fg"><label>Username</label><input id="f-user" placeholder="e.g. officer1"></div>
-            <div class="fg"><label>Password</label><input id="f-pass" type="password" placeholder="••••••••"></div>
+            <div class="fg"><label>Password</label><div class="pw-wrap"><input id="f-pass" type="password" placeholder="••••••••"><button type="button" class="pw-toggle" onclick="togglePass()" id="pw-eye">👁</button></div></div>
             <button class="btn btn-p btn-full" onclick="doLogin()">Sign In</button>
             <div style="margin-top:16px;padding:12px;background:var(--bg);border-radius:var(--rsm);font-size:12px;color:var(--dim)">
                 <strong>Demo accounts:</strong><br>
@@ -435,8 +441,9 @@ async function renderOfficerDashboard(root) {
                 <div class="stat r"><div class="val">${totalBids - qualified}</div><div class="lbl">Under Review / Failed</div></div>
             </div>
             <div class="sec-title">📋 Your Tenders</div>
+            ${renderSearchBar("officer-tenders")}
             ${tenders.length === 0 ? '<div class="empty"><div class="icon">📋</div><p>No tenders yet. Create your first tender to start receiving bids.</p><button class="btn btn-p" onclick="navigate(\'create-tender\')">+ Create Tender</button></div>' : ''}
-            <div class="card-row">${tenders.map(t => `
+            <div class="card-row" id="officer-tender-list">${tenders.map(t => `
                 <div class="card tender-card" onclick="navigate('officer/tender/${t.id}')">
                     <div class="top"><div class="tnum">${t.tender_number}</div>${qualTag(t.status.toUpperCase())}</div>
                     <h3>${t.title}</h3>
@@ -551,6 +558,7 @@ async function renderBidderDashboard(root) {
 
         const tenders = tendersData.tenders || [];
         const bids = bidsData.bids || [];
+        sessionStorage.setItem('myBids', JSON.stringify(bids));
         const bidMap = {};
         bids.forEach(b => { bidMap[b.tender_id] = b; });
 
@@ -585,7 +593,7 @@ async function renderBidderDashboard(root) {
             <div class="sec-title">🏛️ Available Tenders</div>
             ${renderSearchBar("bidder-tenders")}
             ${tenders.length === 0 ? '<div class="empty"><div class="icon">📋</div><p>No open tenders available right now.</p></div>' : ''}
-            <div class="card-row">${tenders.map(t => {
+            <div class="card-row" id="bidder-tender-list">${tenders.map(t => {
                 const hasBid = bidMap[t.id];
                 return `<div class="card tender-card" onclick="navigate('bidder/tender/${t.id}')">
                     <div class="top"><div class="tnum">${t.tender_number}</div>${hasBid ? qualTag(hasBid.qualification_status) : qualTag(t.status.toUpperCase())}</div>
@@ -885,23 +893,109 @@ let searchTimeout = null;
 function handleSearch(value) {
     currentSearch = value;
     clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(() => {
-        const hash = window.location.hash.slice(1) || '';
-        if (hash === 'bidder') renderBidderDashboard(document.getElementById('app'));
-        else if (hash === 'officer') renderOfficerDashboard(document.getElementById('app'));
-    }, 300);
+    searchTimeout = setTimeout(refreshTenders, 300);
 }
 
 function handleCategoryFilter(category) {
     currentCategory = category === 'All' ? '' : category;
+    refreshTenders();
+}
+
+async function refreshTenders() {
+    const params = new URLSearchParams();
+    if (currentSearch) params.set('search', currentSearch);
+    if (currentCategory) params.set('category', currentCategory);
+    const qs = params.toString() ? '?' + params.toString() : '';
+    
     const hash = window.location.hash.slice(1) || '';
-    if (hash === 'bidder') renderBidderDashboard(document.getElementById('app'));
-    else if (hash === 'officer') renderOfficerDashboard(document.getElementById('app'));
+    if (hash === 'bidder') {
+        try {
+            const tendersData = await api('/api/tenders' + qs);
+            const tenders = tendersData.tenders || [];
+            updateBidderTenders(tenders);
+        } catch(e) {}
+    } else if (hash === 'officer') {
+        try {
+            const data = await api('/api/officer/dashboard' + qs);
+            const tenders = data.tenders || [];
+            updateOfficerTenders(tenders);
+        } catch(e) {}
+    }
+}
+
+function updateBidderTenders(tenders) {
+    const list = document.getElementById("bidder-tender-list");
+    const count = document.getElementById("bidder-tenders-count");
+    if (!list) return;
+    const bidMap = {};
+    try {
+        const bidsData = JSON.parse(sessionStorage.getItem("myBids") || "[]");
+        bidsData.forEach(b => { bidMap[b.tender_id] = b; });
+    } catch(e) {}
+    if (count) count.textContent = tenders.length + " tender" + (tenders.length !== 1 ? "s" : "") + " found";
+    if (tenders.length === 0) {
+        list.innerHTML = '<div class="empty" style="grid-column:1/-1"><p>No tenders found matching your search.</p></div>';
+        return;
+    }
+    list.innerHTML = tenders.map(t => {
+        const hasBid = bidMap[t.id];
+        const href = "bidder/tender/" + t.id;
+        return `<div class="card tender-card" onclick="navigate('${href}')">
+            <div class="top"><div class="tnum">${t.tender_number}</div>${hasBid ? qualTag(hasBid.qualification_status) : qualTag(t.status.toUpperCase())}</div>
+            <h3>${t.title}</h3>
+            <div class="tval">Est. Value: <strong>${fmtMoney(t.estimated_value)}</strong></div>
+            <div class="tval">Category: ${t.category} | Requirements: ${t.requirement_count}</div>
+            <div class="tfoot">
+                <span>${'\u{1F3E2}'} ${t.bidder_count} bidders</span>
+                <span>${'\u{1F4C5}'} Closes: ${fmtDate(t.bid_closing_date)}</span>
+                ${hasBid ? `<span style="color:var(--green)">\u2705 You applied</span>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function updateOfficerTenders(tenders) {
+    const list = document.getElementById("officer-tender-list");
+    const count = document.getElementById("officer-tenders-count");
+    if (!list) return;
+    if (count) count.textContent = tenders.length + " tender" + (tenders.length !== 1 ? "s" : "");
+    if (tenders.length === 0) {
+        list.innerHTML = '<div class="empty" style="grid-column:1/-1"><p>No tenders found matching your search.</p></div>';
+        return;
+    }
+    list.innerHTML = tenders.map(t => {
+        const href = "officer/tender/" + t.id;
+        return `<div class="card tender-card" onclick="navigate('${href}')">
+            <div class="top"><div class="tnum">${t.tender_number}</div>${qualTag(t.status.toUpperCase())}</div>
+            <h3>${t.title}</h3>
+            <div class="tval">Est. Value: <strong>${fmtMoney(t.estimated_value)}</strong> | EMD: ${fmtMoney(t.emd_amount)}</div>
+            <div class="tval">Category: ${t.category} | Requirements: ${t.requirement_count}</div>
+            <div class="tfoot">
+                <span>${'\u{1F3E2}'} <strong>${t.total_bids}</strong> bids</span>
+                <span>\u2705 <strong>${t.qualified_bids}</strong> qualified</span>
+                <span>\u26A0\uFE0F <strong>${t.review_bids}</strong> review</span>
+                <span>${'\u{1F4C5}'} Closes: ${fmtDate(t.bid_closing_date)}</span>
+            </div>
+        </div>`;
+    }).join('');
 }
 
 function updateResultsCount(count, containerId) {
     const el = document.getElementById(containerId + '-count');
     if (el) el.textContent = `Showing ${count} tender${count !== 1 ? 's' : ''}`;
+}
+
+
+function togglePass() {
+    const inp = document.getElementById('f-pass');
+    const eye = document.getElementById('pw-eye');
+    if (inp.type === 'password') {
+        inp.type = 'text';
+        eye.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+    } else {
+        inp.type = 'password';
+        eye.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
 }
 
 // ============================================================
