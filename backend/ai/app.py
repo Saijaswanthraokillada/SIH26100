@@ -687,7 +687,7 @@ async def officer_dashboard(request: Request, search: str = "", category: str = 
 
     conn = get_db()
     try:
-        sql = """
+        sql = f"""
             SELECT t.*,
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id) as total_bids,
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id AND qualification_status = 'QUALIFIED') as qualified_bids,
@@ -695,7 +695,7 @@ async def officer_dashboard(request: Request, search: str = "", category: str = 
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id AND qualification_status = 'REVIEW_REQUIRED') as review_bids,
                 (SELECT COUNT(*) FROM requirements WHERE tender_id = t.id) as requirement_count
             FROM tenders t
-            WHERE " + where_clause + " ORDER BY t.created_at DESC
+            WHERE {where_clause} ORDER BY t.created_at DESC
         """
         tenders = conn.execute(sql, params_list).fetchall()
 
