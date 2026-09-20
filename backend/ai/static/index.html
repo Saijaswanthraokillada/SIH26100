@@ -170,6 +170,18 @@
             .fg-row{grid-template-columns:1fr}
             .bidder-row{flex-direction:column;align-items:flex-start}
         }
+        
+        /* SEARCH & FILTER */
+        .search-bar{display:flex;gap:12px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
+        .search-input{flex:1;min-width:250px;padding:12px 16px 12px 42px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--rsm);color:var(--text);font-size:14px;font-family:var(--font);outline:none;transition:.2s;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='%2364748b' viewBox='0 0 16 16'%3E%3Cpath d='M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85zm-5.242.656a5 5 0 1 1 0-10 5 5 0 0 1 0 10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:14px center}
+        .search-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--glow)}
+        .filter-pills{display:flex;gap:8px;flex-wrap:wrap}
+        .pill{padding:7px 16px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--border);background:var(--bg2);color:var(--muted);transition:.2s;white-space:nowrap}
+        .pill:hover{border-color:var(--accent);color:var(--accent)}
+        .pill.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+        .filter-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+        .results-count{font-size:13px;color:var(--dim)}
+
         ::-webkit-scrollbar{width:7px}::-webkit-scrollbar-track{background:var(--bg)}::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
     
     .modal-overlay {
@@ -400,7 +412,11 @@ async function doRegister() {
 async function renderOfficerDashboard(root) {
     try {
         showLoading('Loading dashboard...');
-        const data = await api('/api/officer/dashboard');
+        const params = new URLSearchParams();
+        if (currentSearch) params.set('search', currentSearch);
+        if (currentCategory) params.set('category', currentCategory);
+        const qs = params.toString() ? '?' + params.toString() : '';
+        const data = await api('/api/officer/dashboard' + qs);
         hideLoading();
         const tenders = data.tenders || [];
 
@@ -523,8 +539,12 @@ async function updateBidStatus(bidId, status) {
 async function renderBidderDashboard(root) {
     try {
         showLoading('Loading...');
+        const params = new URLSearchParams();
+        if (currentSearch) params.set('search', currentSearch);
+        if (currentCategory) params.set('category', currentCategory);
+        const qs = params.toString() ? '?' + params.toString() : '';
         const [tendersData, bidsData] = await Promise.all([
-            api('/api/tenders'),
+            api('/api/tenders' + qs),
             api('/api/my-bids'),
         ]);
         hideLoading();
@@ -563,6 +583,7 @@ async function renderBidderDashboard(root) {
             `).join('')}</div>` : ''}
 
             <div class="sec-title">🏛️ Available Tenders</div>
+            ${renderSearchBar("bidder-tenders")}
             ${tenders.length === 0 ? '<div class="empty"><div class="icon">📋</div><p>No open tenders available right now.</p></div>' : ''}
             <div class="card-row">${tenders.map(t => {
                 const hasBid = bidMap[t.id];
@@ -833,6 +854,54 @@ async function doCreateTender() {
         toast('Tender created: ' + d.tender_number);
         navigate('officer/tender/' + d.tender_id);
     } catch (e) { hideLoading(); toast(e.message, false); }
+}
+
+
+// ============================================================
+// SEARCH & FILTER
+// ============================================================
+let currentSearch = '';
+let currentCategory = '';
+
+const CATEGORIES = ['All', 'Office Supplies', 'IT Equipment', 'Construction', 'Services', 'General'];
+
+function renderSearchBar(containerId) {
+    return `
+        <div class="search-bar">
+            <input class="search-input" type="text" placeholder="Search tenders by title or description..." 
+                   value="${currentSearch}" oninput="handleSearch(this.value)">
+        </div>
+        <div class="filter-row">
+            <div class="filter-pills">
+                ${CATEGORIES.map(c => `<div class="pill ${currentCategory === c || (c === 'All' && !currentCategory) ? 'active' : ''}" 
+                    onclick="handleCategoryFilter('${c}')">${c}</div>`).join('')}
+            </div>
+            <div class="results-count" id="${containerId}-count"></div>
+        </div>
+    `;
+}
+
+let searchTimeout = null;
+function handleSearch(value) {
+    currentSearch = value;
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(() => {
+        const hash = window.location.hash.slice(1) || '';
+        if (hash === 'bidder') renderBidderDashboard(document.getElementById('app'));
+        else if (hash === 'officer') renderOfficerDashboard(document.getElementById('app'));
+    }, 300);
+}
+
+function handleCategoryFilter(category) {
+    currentCategory = category === 'All' ? '' : category;
+    const hash = window.location.hash.slice(1) || '';
+    if (hash === 'bidder') renderBidderDashboard(document.getElementById('app'));
+    else if (hash === 'officer') renderOfficerDashboard(document.getElementById('app'));
+}
+
+function updateResultsCount(count, containerId) {
+    const el = document.getElementById(containerId + '-count');
+    if (el) el.textContent = `Showing ${count} tender${count !== 1 ? 's' : ''}`;
 }
 
 // ============================================================

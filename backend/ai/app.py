@@ -290,26 +290,43 @@ async def create_tender(
 
 
 @app.get("/api/tenders")
-async def list_tenders(request: Request):
+async def list_tenders(request: Request, search: str = "", category: str = ""):
     user = get_current_user(request)
+
+    # Build WHERE conditions
+    conditions = []
+    params = []
+
+    if search:
+        conditions.append("(t.title LIKE ? OR t.description LIKE ?)")
+        params.extend([f"%{search}%", f"%{search}%"])
+
+    if category:
+        conditions.append("t.category = ?")
+        params.append(category)
+
+    where_clause = " AND ".join(conditions)
+    if where_clause:
+        where_clause = "AND " + where_clause
 
     conn = get_db()
     try:
         if user and user["role"] == "officer":
             # Officer sees only their own tenders
-            rows = conn.execute("""
+            sql = f"""
                 SELECT t.*,
                     (SELECT COUNT(*) FROM bids WHERE tender_id = t.id) as bidder_count,
                     (SELECT COUNT(*) FROM requirements WHERE tender_id = t.id) as requirement_count,
                     u.full_name as creator_name
                 FROM tenders t
                 JOIN users u ON t.created_by = u.id
-                WHERE t.created_by = ?
+                WHERE t.created_by = ? {where_clause}
                 ORDER BY t.created_at DESC
-            """, (user["user_id"],)).fetchall()
+            """
+            rows = conn.execute(sql, [user["user_id"]] + params).fetchall()
         elif user and user["role"] == "bidder":
             # Bidder sees all open tenders
-            rows = conn.execute("""
+            sql = f"""
                 SELECT t.*,
                     (SELECT COUNT(*) FROM bids WHERE tender_id = t.id) as bidder_count,
                     (SELECT COUNT(*) FROM requirements WHERE tender_id = t.id) as requirement_count,
@@ -317,9 +334,10 @@ async def list_tenders(request: Request):
                     (SELECT COUNT(*) FROM bids WHERE tender_id = t.id AND bidder_id = ?) as user_has_bid
                 FROM tenders t
                 JOIN users u ON t.created_by = u.id
-                WHERE t.status = 'open'
+                WHERE t.status = 'open' {where_clause}
                 ORDER BY t.created_at DESC
-            """, (user["user_id"],)).fetchall()
+            """
+            rows = conn.execute(sql, [user["user_id"]] + params).fetchall()
         else:
             rows = []
 
@@ -652,13 +670,24 @@ async def withdraw_bid(bid_id: int, request: Request):
 # ============================================================
 
 @app.get("/api/officer/dashboard")
-async def officer_dashboard(request: Request):
+async def officer_dashboard(request: Request, search: str = "", category: str = ""):
     user = require_role("officer")(request)
+
+    conditions = ["t.created_by = ?"]
+    params_list = [user["user_id"]]
+
+    if search:
+        conditions.append("(t.title LIKE ? OR t.description LIKE ?)")
+        params_list.extend(["%" + search + "%", "%" + search + "%"])
+    if category:
+        conditions.append("t.category = ?")
+        params_list.append(category)
+
+    where_clause = " AND ".join(conditions)
 
     conn = get_db()
     try:
-        # Officer's tenders with bidder stats
-        tenders = conn.execute("""
+        sql = """
             SELECT t.*,
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id) as total_bids,
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id AND qualification_status = 'QUALIFIED') as qualified_bids,
@@ -666,9 +695,9 @@ async def officer_dashboard(request: Request):
                 (SELECT COUNT(*) FROM bids WHERE tender_id = t.id AND qualification_status = 'REVIEW_REQUIRED') as review_bids,
                 (SELECT COUNT(*) FROM requirements WHERE tender_id = t.id) as requirement_count
             FROM tenders t
-            WHERE t.created_by = ?
-            ORDER BY t.created_at DESC
-        """, (user["user_id"],)).fetchall()
+            WHERE " + where_clause + " ORDER BY t.created_at DESC
+        """
+        tenders = conn.execute(sql, params_list).fetchall()
 
         return {"tenders": [dict(t) for t in tenders]}
     finally:
