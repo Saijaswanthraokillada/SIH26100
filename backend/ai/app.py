@@ -607,6 +607,7 @@ async def get_bid_details(bid_id: int, request: Request):
     try:
         bid = conn.execute("""
             SELECT b.*, t.title as tender_title, t.tender_number, t.created_by,
+                   t.status as tender_status,
                    u.full_name as bidder_name, u.organization as bidder_org
             FROM bids b
             JOIN tenders t ON b.tender_id = t.id
@@ -761,13 +762,201 @@ async def update_bid_status(bid_id: int, request: Request, status: str = Form(..
         if not bid or bid["created_by"] != user["user_id"]:
             raise HTTPException(404, "Bid not found or access denied")
 
+        # Map status to qualification_status
+        qual_map = {"qualified": "QUALIFIED", "disqualified": "NON_QUALIFIED", "under_review": "REVIEW_REQUIRED"}
+        qual_status = qual_map.get(status, status.upper())
+
         conn.execute(
-            "UPDATE bids SET status = ? WHERE id = ?",
-            (status, bid_id),
+            "UPDATE bids SET status = ?, qualification_status = ? WHERE id = ?",
+            (status, qual_status, bid_id),
         )
+
+        # Get tender and bidder info for notification
+        tender = conn.execute(
+            "SELECT title, tender_number FROM tenders WHERE id = ?",
+            (bid["tender_id"],),
+        ).fetchone()
+        bidder_user = conn.execute(
+            "SELECT full_name FROM users WHERE id = ?",
+            (bid["bidder_id"],),
+        ).fetchone()
+
+        # Send notification to bidder
+        notif_title = f"Bid {status.title()}"
+        notif_msg = f"Your bid for '{tender['title']}' ({tender['tender_number']}) has been {status} by the procurement officer."
+        if status == "qualified":
+            notif_msg += " You may now proceed with the next steps."
+        elif status == "disqualified":
+            notif_msg += " Please review the compliance report for details."
+
+        conn.execute("""
+            INSERT INTO notifications (user_id, type, title, message, tender_id, bid_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (bid["bidder_id"], f"bid_{status}", notif_title, notif_msg, bid["tender_id"], bid_id))
+
+        # Audit log
+        conn.execute("""
+            INSERT INTO audit_log (user_id, action, target_type, target_id, details)
+            VALUES (?, ?, ?, ?, ?)
+        """, (user["user_id"], f"bid_{status}", "bid", bid_id,
+               f"{status.title()} bid #{bid_id} for tender '{tender['title']}' by bidder {bidder_user['full_name']}"))
+
         conn.commit()
 
         return {"message": f"Bid status updated to {status}"}
+    finally:
+        conn.close()
+
+
+# ============================================================
+# AWARD BID (Officer awards tender to a qualified bidder)
+# ============================================================
+
+@app.post("/api/officer/bids/{bid_id}/award")
+async def award_bid(bid_id: int, request: Request):
+    user = require_role("officer")(request)
+
+    conn = get_db()
+    try:
+        bid = conn.execute("""
+            SELECT b.*, t.created_by, t.title as tender_title, t.tender_number, t.status as tender_status
+            FROM bids b
+            JOIN tenders t ON b.tender_id = t.id
+            WHERE b.id = ?
+        """, (bid_id,)).fetchone()
+
+        if not bid or bid["created_by"] != user["user_id"]:
+            raise HTTPException(404, "Bid not found or access denied")
+
+        if bid["tender_status"] == "awarded":
+            raise HTTPException(400, "Tender has already been awarded")
+
+        if bid["status"] != "qualified" and bid["qualification_status"] != "QUALIFIED":
+            raise HTTPException(400, "Only qualified bids can be awarded")
+
+        # Award the bid
+        conn.execute("UPDATE bids SET status = 'awarded' WHERE id = ?", (bid_id,))
+
+        # Mark tender as awarded
+        conn.execute("UPDATE tenders SET status = 'awarded' WHERE id = ?", (bid["tender_id"],))
+
+        # Disqualify all other bids for this tender
+        conn.execute("""
+            UPDATE bids SET status = 'disqualified'
+            WHERE tender_id = ? AND id != ? AND status NOT IN ('withdrawn')
+        """, (bid["tender_id"], bid_id))
+
+        # Notify the winning bidder
+        conn.execute("""
+            INSERT INTO notifications (user_id, type, title, message, tender_id, bid_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (bid["bidder_id"], "bid_awarded",
+               "🎉 Bid Awarded!",
+               f"Congratulations! Your bid for '{bid['tender_title']}' ({bid['tender_number']}) has been awarded by the procurement officer.",
+               bid["tender_id"], bid_id))
+
+        # Notify all losing bidders
+        losing_bids = conn.execute("""
+            SELECT bidder_id FROM bids WHERE tender_id = ? AND id != ? AND status != 'withdrawn'
+        """, (bid["tender_id"], bid_id)).fetchall()
+
+        for lb in losing_bids:
+            conn.execute("""
+                INSERT INTO notifications (user_id, type, title, message, tender_id, bid_id)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (lb["bidder_id"], "bid_not_awarded",
+                   "Bid Not Selected",
+                   f"Your bid for '{bid['tender_title']}' ({bid['tender_number']}) was not selected. The tender has been awarded to another bidder.",
+                   bid["tender_id"], bid_id))
+
+        # Audit log
+        bidder_user = conn.execute(
+            "SELECT full_name FROM users WHERE id = ?", (bid["bidder_id"],)
+        ).fetchone()
+        conn.execute("""
+            INSERT INTO audit_log (user_id, action, target_type, target_id, details)
+            VALUES (?, ?, ?, ?, ?)
+        """, (user["user_id"], "tender_awarded", "bid", bid_id,
+               f"Awarded tender '{bid['tender_title']}' to {bidder_user['full_name']}"))
+
+        conn.commit()
+        return {"message": f"Tender awarded to {bidder_user['full_name']}", "tender_status": "awarded"}
+    finally:
+        conn.close()
+
+
+# ============================================================
+# NOTIFICATIONS API
+# ============================================================
+
+@app.get("/api/notifications")
+async def get_notifications(request: Request):
+    user = require_auth(request)
+
+    conn = get_db()
+    try:
+        notifs = conn.execute("""
+            SELECT * FROM notifications WHERE user_id = ?
+            ORDER BY created_at DESC LIMIT 50
+        """, (user["user_id"],)).fetchall()
+
+        unread = conn.execute("""
+            SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0
+        """, (user["user_id"],)).fetchone()[0]
+
+        return {"notifications": [dict(n) for n in notifs], "unread_count": unread}
+    finally:
+        conn.close()
+
+
+@app.post("/api/notifications/{notif_id}/read")
+async def mark_notification_read(notif_id: int, request: Request):
+    user = require_auth(request)
+
+    conn = get_db()
+    try:
+        conn.execute("""
+            UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?
+        """, (notif_id, user["user_id"]))
+        conn.commit()
+        return {"message": "Notification marked as read"}
+    finally:
+        conn.close()
+
+
+@app.post("/api/notifications/read-all")
+async def mark_all_notifications_read(request: Request):
+    user = require_auth(request)
+
+    conn = get_db()
+    try:
+        conn.execute("""
+            UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0
+        """, (user["user_id"]))
+        conn.commit()
+        return {"message": "All notifications marked as read"}
+    finally:
+        conn.close()
+
+
+# ============================================================
+# AUDIT LOG API
+# ============================================================
+
+@app.get("/api/audit-log")
+async def get_audit_log(request: Request):
+    user = require_role("officer")(request)
+
+    conn = get_db()
+    try:
+        logs = conn.execute("""
+            SELECT al.*, u.full_name as user_name
+            FROM audit_log al
+            JOIN users u ON al.user_id = u.id
+            ORDER BY al.created_at DESC LIMIT 100
+        """).fetchall()
+
+        return {"audit_log": [dict(l) for l in logs]}
     finally:
         conn.close()
 
@@ -789,7 +978,7 @@ async def health():
 if __name__ == "__main__":
     import uvicorn
     print("=" * 60)
-    print("  🏛️  GeM Bid Compliance Verification Platform")
-    print("  Starting server at http://localhost:8001")
+    print("  GeM Bid Compliance Verification Platform")
+    print("  Starting server at http://localhost:8000")
     print("=" * 60)
-    uvicorn.run("app:app", host="0.0.0.0", port=8001, reload=True)
+    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=False)

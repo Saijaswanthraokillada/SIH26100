@@ -35,6 +35,21 @@
         .hdr-role.bidder{background:var(--green-bg);color:var(--green);border:1px solid rgba(34,197,94,.3)}
         .btn-logout{background:none;border:1px solid var(--border);color:var(--muted);padding:5px 14px;border-radius:var(--rsm);font-size:12px;cursor:pointer;font-family:var(--font)}
         .btn-logout:hover{border-color:var(--red);color:var(--red)}
+        .notif-wrap{position:relative}
+        .notif-bell{background:none;border:1px solid var(--border);color:var(--muted);padding:5px 10px;border-radius:var(--rsm);font-size:16px;cursor:pointer;position:relative;line-height:1}
+        .notif-bell:hover{border-color:var(--accent);color:var(--accent)}
+        .notif-badge{position:absolute;top:-5px;right:-5px;background:var(--red);color:#fff;font-size:10px;font-weight:700;min-width:18px;height:18px;border-radius:9px;display:flex;align-items:center;justify-content:center;padding:0 4px;border:2px solid var(--bg)}
+        .notif-dropdown{position:absolute;top:calc(100% + 8px);right:0;width:380px;max-height:420px;overflow-y:auto;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 12px 40px rgba(0,0,0,.5);z-index:200;display:none}
+        .notif-dropdown.open{display:block}
+        .notif-header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--border);font-size:13px;font-weight:700}
+        .notif-header button{background:none;border:none;color:var(--accent);font-size:12px;cursor:pointer;font-family:var(--font)}
+        .notif-item{padding:12px 16px;border-bottom:1px solid var(--border);cursor:pointer;transition:.15s}
+        .notif-item:hover{background:rgba(59,130,246,.06)}
+        .notif-item.unread{background:rgba(59,130,246,.04);border-left:3px solid var(--accent)}
+        .notif-item .notif-title{font-size:13px;font-weight:600;margin-bottom:3px}
+        .notif-item .notif-msg{font-size:12px;color:var(--muted);line-height:1.4}
+        .notif-item .notif-time{font-size:11px;color:var(--dim);margin-top:4px}
+        .notif-empty{text-align:center;padding:30px;color:var(--dim);font-size:13px}
 
         /* PAGE WRAPPER */
         .page{max-width:1200px;margin:0 auto;padding:32px 24px 80px}
@@ -285,6 +300,9 @@ async function router() {
         return renderAuth(root);
     }
 
+    // Load notifications for logged-in users
+    if (user) setTimeout(loadNotifications, 500);
+
     if (hash.startsWith('login')) return renderAuth(root, 'login');
     if (hash.startsWith('register')) return renderAuth(root, 'register');
     if (hash === 'officer') return renderOfficerDashboard(root);
@@ -309,6 +327,13 @@ function renderHeader() {
     return `<header class="hdr"><div class="hdr-in">
         <div class="logo" onclick="navigate('${dash}')"><div class="logo-g">G</div><div class="logo-t">GeM <span>BidVerify</span></div><span class="badge">SIH 2026</span></div>
         <div class="hdr-r">
+            <div class="notif-wrap">
+                <button class="notif-bell" onclick="toggleNotifPanel(event)">🔔<span class="notif-badge" id="notif-count" style="display:none">0</span></button>
+                <div class="notif-dropdown" id="notif-panel">
+                    <div class="notif-header"><span>Notifications</span><button onclick="markAllRead()">Mark all read</button></div>
+                    <div id="notif-list"><div class="notif-empty">Loading...</div></div>
+                </div>
+            </div>
             <span class="hdr-role ${user.role}">${user.role === 'officer' ? '🏛️ Procurement Officer' : '🏢 Bidder'}</span>
             <span>${user.full_name}</span>
             <button class="btn-logout" onclick="logout()">Logout</button>
@@ -321,6 +346,72 @@ function logout() {
     localStorage.removeItem('gem_token');
     navigate('login');
 }
+
+// ============================================================
+// NOTIFICATIONS
+// ============================================================
+
+let notifOpen = false;
+
+function toggleNotifPanel(e) {
+    e.stopPropagation();
+    notifOpen = !notifOpen;
+    const panel = document.getElementById('notif-panel');
+    if (panel) panel.classList.toggle('open', notifOpen);
+    if (notifOpen) loadNotifications();
+}
+
+async function loadNotifications() {
+    try {
+        const data = await api('/api/notifications');
+        const notifs = data.notifications || [];
+        const count = data.unread_count || 0;
+        const badge = document.getElementById('notif-count');
+        const list = document.getElementById('notif-list');
+        if (badge) {
+            badge.textContent = count;
+            badge.style.display = count > 0 ? 'flex' : 'none';
+        }
+        if (!list) return;
+        if (notifs.length === 0) {
+            list.innerHTML = '<div class="notif-empty">No notifications yet</div>';
+            return;
+        }
+        list.innerHTML = notifs.map(n => `
+            <div class="notif-item ${n.is_read ? '' : 'unread'}" onclick="readNotif(${n.id})">
+                <div class="notif-title">${escapeHtml(n.title)}</div>
+                <div class="notif-msg">${escapeHtml(n.message)}</div>
+                <div class="notif-time">${fmtDate(n.created_at)}</div>
+            </div>
+        `).join('');
+    } catch(e) {}
+}
+
+async function readNotif(id) {
+    try {
+        await api('/api/notifications/' + id + '/read', { method: 'POST' });
+        loadNotifications();
+    } catch(e) {}
+}
+
+async function markAllRead() {
+    try {
+        await api('/api/notifications/read-all', { method: 'POST' });
+        loadNotifications();
+    } catch(e) {}
+}
+
+function escapeHtml(s) {
+    if (!s) return '';
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Close panel when clicking outside
+document.addEventListener('click', () => {
+    notifOpen = false;
+    const panel = document.getElementById('notif-panel');
+    if (panel) panel.classList.remove('open');
+});
 
 // ============================================================
 // AUTH PAGE
@@ -523,6 +614,8 @@ async function renderOfficerTender(root, tenderId) {
                     </div>
                     <div>${qualTag(b.qualification_status)}</div>
                     <button class="btn btn-sm ${b.status === 'qualified' ? 'btn-p' : b.status === 'disqualified' ? 'btn-r' : 'btn-s'}" onclick="event.stopPropagation();updateBidStatus(${b.id},'${b.status === 'qualified' ? 'disqualified' : 'qualified'}')">${b.status === 'qualified' ? 'Disqualify' : b.status === 'disqualified' ? 'Re-qualify' : 'Qualify'}</button>
+                    ${(b.status === 'qualified' || b.qualification_status === 'QUALIFIED') && t.status !== 'awarded' ? `<button class="btn btn-sm" style="background:linear-gradient(135deg,#b45309,#d97706);color:#fff;margin-left:6px" onclick="event.stopPropagation();awardBid(${b.id})">🏆 Award</button>` : ''}
+                    ${b.status === 'awarded' ? '<span class="tag tag-awarded" style="margin-left:6px">🏆 AWARDED</span>' : ''}
                 </div>
             `).join('')}
         </div>`;
@@ -536,6 +629,17 @@ async function updateBidStatus(bidId, status) {
         await api('/api/officer/bids/' + bidId + '/status', { method: 'PUT', body: fd });
         hideLoading();
         toast('Bid ' + status);
+        router();
+    } catch (e) { hideLoading(); toast(e.message, false); }
+}
+
+async function awardBid(bidId) {
+    if (!confirm('Are you sure you want to award this tender to this bidder? All other bids will be disqualified.')) return;
+    try {
+        showLoading('Awarding tender...');
+        const d = await api('/api/officer/bids/' + bidId + '/award', { method: 'POST' });
+        hideLoading();
+        toast(d.message, true);
         router();
     } catch (e) { hideLoading(); toast(e.message, false); }
 }
@@ -793,9 +897,11 @@ async function renderBidDetail(root, bidId) {
             }).join('')}
 
             ${user.role === 'officer' ? `
-                <div style="margin-top:24px;display:flex;gap:12px">
-                    <button class="btn btn-p" onclick="updateBidStatus(${b.id},'qualified');navigate('officer/tender/${b.tender_id}')">✅ Qualify Bidder</button>
-                    <button class="btn btn-r" onclick="updateBidStatus(${b.id},'disqualified');navigate('officer/tender/${b.tender_id}')">❌ Disqualify Bidder</button>
+                <div style="margin-top:24px;display:flex;gap:12px;flex-wrap:wrap">
+                    ${b.status !== 'qualified' && b.qualification_status !== 'QUALIFIED' ? `<button class="btn btn-p" onclick="updateBidStatus(${b.id},'qualified');navigate('officer/tender/${b.tender_id}')">✅ Qualify Bidder</button>` : ''}
+                    ${b.status !== 'disqualified' && b.qualification_status !== 'NON_QUALIFIED' ? `<button class="btn btn-r" onclick="updateBidStatus(${b.id},'disqualified');navigate('officer/tender/${b.tender_id}')">❌ Disqualify Bidder</button>` : ''}
+                    ${(b.status === 'qualified' || b.qualification_status === 'QUALIFIED') && b.tender_status !== 'awarded' ? `<button class="btn btn-p" style="background:linear-gradient(135deg,#b45309,#d97706);box-shadow:0 4px 14px rgba(217,119,6,.3)" onclick="awardBid(${b.id})">🏆 Award Tender</button>` : ''}
+                    ${b.status === 'awarded' ? `<span class="tag tag-awarded" style="font-size:12px;padding:6px 14px">🏆 AWARDED</span>` : ''}
                 </div>
             ` : ''}
         </div>`;
