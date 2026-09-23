@@ -893,7 +893,7 @@ async def award_bid(bid_id: int, request: Request):
 async def get_notifications(request: Request):
     user = require_auth(request)
 
-    conn = get_db()
+    conn = get_db()
     try:
         notifs = conn.execute("""
             SELECT * FROM notifications WHERE user_id = ?
@@ -979,6 +979,6 @@ if __name__ == "__main__":
     import uvicorn
     print("=" * 60)
     print("  GeM Bid Compliance Verification Platform")
-    print("  Starting server at http://localhost:8000")
+    print(f"  Starting server on port {os.environ.get('PORT', 8000)}")
     print("=" * 60)
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run("app:app", host="0.0.0.0", port=int(os.environ.get("PORT", 8000)), reload=False)
